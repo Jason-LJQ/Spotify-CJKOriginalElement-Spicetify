@@ -8,6 +8,8 @@ const entityPattern = /^spotify:(track|album|artist):[A-Za-z0-9]+$/;
 const hasText = value => typeof value === 'string' && value.length <= 4096 && value.trim().length > 0;
 // Delivered names change only when a name without CJK text gains CJK text.
 const upgrades = (old, name) => hasText(name) && !hasCJK(old) && hasCJK(name);
+// An Apple album name names only the Spotify album it was matched to.
+const namesAlbum = (preferred, albumURI) => !preferred.appleAlbum || albumURI === preferred.albumURI;
 // Spotify can hand back a title this extension combined earlier; v1.1.2 and earlier joined with " - ".
 const presented = (old, name, previous) => hasText(previous) && [`${name}｜${previous}`, `${name} - ${previous}`].includes(old);
 const retitles = (old, name, previous) => upgrades(old, name) || (hasText(name) && presented(old, name, previous));
@@ -254,7 +256,9 @@ function rewriteWireValue(bytes, kind, uri, resolved, previousTitle) {
     const old = previousWire(bytes, 178);
     const names = (preferred.artists ?? []).map(artist => mapGet(resolved.artistNames, artist.uri) || artist.name);
     const title = retitles(old.title, preferred.name, previousTitle);
-    const album = hasText(preferred.albumURI) && upgrades(old.album, preferred.albumName);
+    const parent = find(bytes, 4);
+    const album = hasText(preferred.albumURI) && upgrades(old.album, preferred.albumName)
+      && namesAlbum(preferred, parent?.wire === 2 ? stringAt(parent.data, 2) : undefined);
     const artists = names.length > 0 && upgrades((old.artists ?? []).join(', '), names.join(', '));
     // A list that already has CJK text still renames each same-URI artist that gains it.
     const items = fields(bytes);
@@ -286,7 +290,8 @@ function rewriteWireValue(bytes, kind, uri, resolved, previousTitle) {
     if (field.wire !== 2) return field.raw;
     if (field.field === 2 && retitles(decode(field), preferred.name, previousTitle)) return ld(2, preferred.name);
     if ([27, 28].includes(field.field) && pair) return ld(field.field, field.field === 27 ? preferred.originalTitle : preferred.versionTitle || '');
-    if (field.field === 3 && upgrades(stringAt(field.data, 2), preferred.albumName)) return ld(3, replaceString(field.data, 2, preferred.albumName));
+    if (field.field === 3 && upgrades(stringAt(field.data, 2), preferred.albumName)
+      && namesAlbum(preferred, gidToURI(find(field.data, 1)?.data, 'album'))) return ld(3, replaceString(field.data, 2, preferred.albumName));
     if ([4, 32].includes(field.field)) {
       // TRACK_V4 artist IDs stay intact; only URI-matched names are replaced.
       const artistURI = gidToURI(find(field.data, 1)?.data, 'artist');
@@ -308,7 +313,7 @@ function typedRewrite(object, uri, resolved, priority, observations, kind, previ
       for (const key of ['versionTitle', 'version_title']) if (key in object) object[key] = preferred.versionTitle || '';
     }
     const album = object.albumOfTrack ?? object.album ?? object.contentHierarchyParent;
-    if (album && upgrades(displayName(album), preferred.albumName)) {
+    if (album && upgrades(displayName(album), preferred.albumName) && namesAlbum(preferred, contextualURI(album, 'album'))) {
       setName(album, preferred.albumName);
       // Typed IdentityTrait and GraphQL parents follow the adopted album URI.
       if (priority !== 2 && hasText(preferred.albumURI) && 'uri' in album) album.uri = preferred.albumURI;
@@ -567,7 +572,8 @@ function rewritePlayerMap(metadata, uri, resolved, observations, previousTitle) 
   const artistKeys = Object.keys(metadata).filter(key => /^artist_name(?::\d+)?$/.test(key)).sort((a, b) => Number(a.split(':')[1] || 0) - Number(b.split(':')[1] || 0));
   if (artistKeys.length) before.artists = artistKeys.every(key => hasText(metadata[key])) ? artistKeys.map(key => metadata[key]) : [];
   if ('title' in metadata && retitles(metadata.title, preferred.name, previousTitle)) metadata.title = preferred.name;
-  if ('album_title' in metadata && upgrades(metadata.album_title, preferred.albumName)) metadata.album_title = preferred.albumName;
+  if ('album_title' in metadata && upgrades(metadata.album_title, preferred.albumName)
+    && namesAlbum(preferred, metadata.album_uri)) metadata.album_title = preferred.albumName;
   if (structured(metadata.original_title, metadata.version_title, preferred)) {
     if ('original_title' in metadata) metadata.original_title = preferred.originalTitle;
     if ('version_title' in metadata) metadata.version_title = preferred.versionTitle || '';

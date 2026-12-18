@@ -102,10 +102,14 @@ export function parseTrack(input, uri) {
   return info;
 }
 export function parseAlbum(input, uri) {
-  const info = { uri, name: '', originalTitle: '', originalURI: undefined, canonicalURI: undefined, tracks: [], complete: true };
+  const info = { uri, name: '', originalTitle: '', originalURI: undefined, canonicalURI: undefined, tracks: [], complete: true, upc: '' };
   const tracks = new Set();
   for (const f of fields(input)) {
     if (f.field === 2) info.name = text(f) ?? '';
+    else if (f.field === 10 && f.wire === 2) {
+      let type, value; for (const x of fields(f.data)) { if (x.field === 1) type = text(x); if (x.field === 2) value = text(x); }
+      if (type === 'upc' && value) info.upc = value;
+    }
     else if (f.field === 18) info.originalTitle = text(f) ?? '';
     else if (f.field === 35) { const value = text(f); if (/^spotify:album:[0-9a-zA-Z]{22}$/.test(value ?? '')) info.originalURI = info.canonicalURI = value; }
     else if (f.field === 11 && f.wire === 2) for (const d of fields(f.data)) {

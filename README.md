@@ -13,6 +13,7 @@ Based on [Spotify JPOriginalTitles for iOS](https://github.com/Jason-LJQ/Spotify
 - Replaces a delivered name only when a name without CJK text gains CJK text. Chinese, Latin-only and case-only differences from another release keep Spotify's values. Each artist is checked separately.
 - Looks up artist names with Chinese-first and conservative Japanese fallback rules, retaining playable artist links.
 - Rejects canonical candidates whose recording identifiers and exact durations both conflict. Independently queried artist identities take priority over unverified positional associations.
+- Optionally names Latin-titled Japanese releases from Apple Music's public catalog (**Apple Music Lookup**, on by default). It matches the same album by UPC, track count, disc, track number and duration, adopts only names with Japanese kanji or kana, and changes names only, never links or playback.
 - Adds **Original Metadata** to Credits. **Title**, **Artist** and **Album** show only nonempty values actually replaced by the extension.
 - Saves track and album lookups, verified artist information and previous fields in a dedicated IndexedDB database. Cached lookups are reused after restarting Spotify.
 - Shares duplicate lookups across pages and skips unnecessary album lookups after a verified direct match.
@@ -56,6 +57,8 @@ spicetify apply
 Open **JP Original Title (Spicetify)** in Spotify's profile menu, or use its topbar button.
 
 **Show original and previous song titles** is on by default. Turn it off to show only the restored song name. Changing it refreshes metadata viewed in this session; reopen existing pages to update their displayed titles. Saved lookups and previous names are retained.
+
+**Apple Music Lookup** is on by default. When a Japanese-language release still has a Latin title after Spotify's own lookups, the extension sends that album's UPC to Apple's public iTunes Lookup service (`itunes.apple.com`, Japan storefront) without cookies or Spotify account data. Lookup failures keep Spotify's values and are retried later in the session. Turning it off stops all Apple requests; changing it preselects **Refresh Viewed Spotify Metadata**.
 
 Diagnostic logging and Strict Mode are off by default. Strict Mode blocks enhanced responses when a lookup or parser fails and can prevent affected pages from loading.
 

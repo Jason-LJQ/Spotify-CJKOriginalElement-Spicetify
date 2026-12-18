@@ -12,13 +12,14 @@ export async function applyResetActions({ plugin, metadata, store, resolver, ref
 }
 
 export function createSettings(storage = globalThis.localStorage) {
-  let value = { strict: false, logging: false, installChoice: false, combineTitles: true };
+  let value = { strict: false, logging: false, installChoice: false, combineTitles: true, appleLookup: true };
   try { value = { ...value, ...JSON.parse(storage.getItem(SETTINGS_KEY) || '{}') }; } catch { /* Retain safe defaults. */ }
   return {
     get strict() { return value.strict === true; },
     get logging() { return value.logging === true; },
     get installChoice() { return value.installChoice === true; },
     get combineTitles() { return value.combineTitles !== false; },
+    get appleLookup() { return value.appleLookup !== false; },
     snapshot() { return { ...value }; },
     update(patch) { const next = { ...value, ...patch }; storage.setItem(SETTINGS_KEY, JSON.stringify(next)); value = next; }
   };
@@ -82,6 +83,13 @@ export function installManagement({ Spicetify: S, store, resolver, hooks, settin
       } finally { combined.disabled = false; }
     });
     element('p', 'Show changed songs as Original title｜Previous title. Turn off to show only the original title.', body);
+    let metadata;
+    checkbox(body, 'Apple Music Lookup', settings.appleLookup, value => {
+      settings.update({ appleLookup: value });
+      // Names Spotify already cached change only after a metadata refresh.
+      if (metadata) metadata.checked = true;
+    });
+    element('p', 'When Spotify has no Japanese name for a song, look it up on Apple Music by the album UPC (sent to itunes.apple.com). Changing this preselects Refresh Viewed Spotify Metadata below.', body);
     checkbox(body, 'Strict Mode', settings.strict, value => settings.update({ strict: value }));
     element('p', 'Strict Mode blocks enhanced responses when a lookup or parsing fails. It can prevent pages from loading.', body);
     checkbox(body, 'Diagnostic logging', settings.logging, value => settings.update({ logging: value }));
@@ -90,7 +98,7 @@ export function installManagement({ Spicetify: S, store, resolver, hooks, settin
     button(actions, 'Clear Diagnostics', () => { diagnostics(true); notify('Diagnostics cleared.'); });
     element('hr', undefined, body);
     const plugin = checkbox(body, 'Reset Plugin Cache', false);
-    const metadata = checkbox(body, 'Refresh Viewed Spotify Metadata', false);
+    metadata = checkbox(body, 'Refresh Viewed Spotify Metadata', false);
     element('p', 'Metadata refresh covers entities observed by this extension. Playback resume, login, audio downloads and other extensions are retained.', body);
     element('p', 'Playback resume reset is unavailable in a desktop extension.', body);
     button(body, 'Apply', async () => {

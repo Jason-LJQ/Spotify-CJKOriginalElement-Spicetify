@@ -1,4 +1,4 @@
-// JP Original Title (Spicetify) v1.1.4
+// JP Original Title (Spicetify) v2.0.0
 (() => {
   // src/wire.mjs
   var encoder = new TextEncoder();
@@ -158,11 +158,18 @@
     return info;
   }
   function parseAlbum(input, uri) {
-    const info = { uri, name: "", originalTitle: "", originalURI: void 0, canonicalURI: void 0, tracks: [], complete: true };
+    const info = { uri, name: "", originalTitle: "", originalURI: void 0, canonicalURI: void 0, tracks: [], complete: true, upc: "" };
     const tracks = /* @__PURE__ */ new Set();
     for (const f of fields(input)) {
       if (f.field === 2) info.name = text(f) ?? "";
-      else if (f.field === 18) info.originalTitle = text(f) ?? "";
+      else if (f.field === 10 && f.wire === 2) {
+        let type, value;
+        for (const x of fields(f.data)) {
+          if (x.field === 1) type = text(x);
+          if (x.field === 2) value = text(x);
+        }
+        if (type === "upc" && value) info.upc = value;
+      } else if (f.field === 18) info.originalTitle = text(f) ?? "";
       else if (f.field === 35) {
         const value = text(f);
         if (/^spotify:album:[0-9a-zA-Z]{22}$/.test(value ?? "")) info.originalURI = info.canonicalURI = value;
@@ -212,20 +219,116 @@
     return concat(header ? ld(1, header) : null, ...entities.map(({ uri, kinds = [uri.startsWith("spotify:album:") ? 9 : uri.startsWith("spotify:artist:") ? 8 : 10] }) => ld(2, concat(ld(1, uri), ...kinds.map((kind) => ld(2, vi(1, kind)))))));
   }
 
-  // src/resolver.mjs
+  // src/apple.mjs
+  var APPLE_LOOKUP = "https://itunes.apple.com/lookup";
+  var STEP_LIMIT_MS = 5e3;
+  var REQUEST_TIMEOUT_MS = 3e3;
+  var CONCURRENCY = 3;
+  var kanjiOrHiragana = (value) => /[\u3040-\u309f\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]/.test(value ?? "");
+  var kanaOrKanji = (value) => /[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uff66-\uff9f]/.test(value ?? "");
   var hasCJK = (value) => /[\u1100-\u11ff\u3040-\u30ff\u3130-\u318f\u31f0-\u31ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af\uf900-\ufaff\uff66-\uff9f]/.test(value ?? "");
+  var prefixed = (name, base) => !!base?.trim() && name.toLowerCase().startsWith(base.trim().toLowerCase());
+  function appleEntry(track, album) {
+    if (!track?.name || hasCJK(track.name)) return false;
+    const languages = track.performanceLanguages ?? [];
+    if (languages.length && !languages.some((l) => l === "ja" || l === "und")) return false;
+    return !!(album?.upc && album.tracks?.length && track.disc && track.number && track.duration);
+  }
+  function appleChoice(track, album, results) {
+    const disc = Math.floor(track.disc / 2), number = Math.floor(track.number / 2), duration = Math.floor(track.duration / 2);
+    const collections = new Set(results.filter((x) => x?.wrapperType === "collection" && x.trackCount === album.tracks.length).map((x) => x.collectionId));
+    if (!collections.size) return void 0;
+    const matches = results.filter((x) => x?.wrapperType === "track" && collections.has(x.collectionId) && x.discNumber === disc && x.trackNumber === number && Number.isFinite(x.trackTimeMillis) && Math.abs(x.trackTimeMillis - duration) <= 2e3);
+    const ja = (track.performanceLanguages ?? []).includes("ja");
+    const song = matches.find((x) => typeof x.trackName === "string" && (ja ? kanaOrKanji(x.trackName) : kanjiOrHiragana(x.trackName)) && !prefixed(x.trackName, track.originalTitle || track.name));
+    if (!song) return void 0;
+    const albumName = typeof song.collectionName === "string" && kanaOrKanji(song.collectionName) && !prefixed(song.collectionName, album.originalTitle || album.name) ? song.collectionName : void 0;
+    return { name: song.trackName, albumName };
+  }
+  var AppleLookup = class {
+    constructor({ fetch: send, isEnabled = () => true, log = () => {
+    }, stepLimitMs = STEP_LIMIT_MS, timeoutMs = REQUEST_TIMEOUT_MS }) {
+      this.send = send;
+      this.isEnabled = isEnabled;
+      this.log = log;
+      this.stepLimitMs = stepLimitMs;
+      this.timeoutMs = timeoutMs;
+      this.results = /* @__PURE__ */ new Map();
+      this.titles = /* @__PURE__ */ new Map();
+      this.albumNames = /* @__PURE__ */ new Map();
+      this.requests = 0;
+    }
+    clear() {
+      this.results.clear();
+      this.titles.clear();
+      this.albumNames.clear();
+    }
+    stats() {
+      return { appleRequests: this.requests, appleAlbums: this.results.size, appleTitles: this.titles.size };
+    }
+    async fetchUPC(upc, run) {
+      const controller = new AbortController(), timer = setTimeout(() => controller.abort(), this.timeoutMs);
+      try {
+        this.requests++;
+        run.requests++;
+        const response = await this.send(
+          `${APPLE_LOOKUP}?upc=${encodeURIComponent(upc)}&entity=song&country=jp`,
+          { method: "GET", credentials: "omit", cache: "no-store", signal: controller.signal }
+        );
+        if (response.status === 403 || response.status === 429) {
+          run.stopped = true;
+          return;
+        }
+        if (!response.ok) return;
+        const body = await response.json();
+        if (Array.isArray(body?.results)) this.results.set(upc, body.results);
+      } catch {
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+    // tracks: URI -> { own, album } with album the Spotify source album (with UPC and track list).
+    async step(tracks) {
+      if (!this.isEnabled() || !tracks.size) return;
+      const run = { stopped: false, requests: 0 }, started = Date.now();
+      const upcs = [...new Set([...tracks.values()].map((t) => t.album.upc))].filter((upc) => !this.results.has(upc));
+      const queue = [...upcs];
+      const worker = async () => {
+        while (queue.length && !run.stopped) await this.fetchUPC(queue.shift(), run);
+      };
+      let timer;
+      const deadline = new Promise((resolve) => {
+        timer = setTimeout(resolve, this.stepLimitMs);
+      });
+      await Promise.race([Promise.all(Array.from({ length: Math.min(CONCURRENCY, queue.length) }, worker)), deadline]);
+      clearTimeout(timer);
+      let adopted = 0;
+      for (const [uri, { own, album }] of tracks) {
+        const results = this.results.get(album.upc);
+        const choice = results && appleChoice(own, album, results);
+        if (!choice) continue;
+        adopted++;
+        this.titles.set(uri, choice);
+        if (choice.albumName && own.albumURI) this.albumNames.set(own.albumURI, choice.albumName);
+      }
+      this.log("apple-step", { ms: Date.now() - started, requests: run.requests, albums: upcs.length, tracks: tracks.size, adopted, stopped: run.stopped });
+    }
+  };
+
+  // src/resolver.mjs
+  var hasCJK2 = (value) => /[\u1100-\u11ff\u3040-\u30ff\u3130-\u318f\u31f0-\u31ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af\uf900-\ufaff\uff66-\uff9f]/.test(value ?? "");
   var japaneseNameCandidate = (value) => /[\u3040-\u309f\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]/.test(value ?? "");
   var isTrack = (uri) => /^spotify:track:[0-9a-zA-Z]{22}$/.test(uri ?? "");
   var isAlbum = (uri) => /^spotify:album:[0-9a-zA-Z]{22}$/.test(uri ?? "");
   var isArtist = (uri) => /^spotify:artist:[0-9a-zA-Z]{22}$/.test(uri ?? "");
   var chunks = (list2, size) => Array.from({ length: Math.ceil(list2.length / size) }, (_, i) => list2.slice(i * size, (i + 1) * size));
   var unique = (values) => [...new Set(values)].filter(Boolean).sort();
-  var pick = (own, original) => !hasCJK(own) && hasCJK(original) ? original : own;
-  var romanizedCanonical = (uri, own) => isTrack(own?.canonicalURI) && own.canonicalURI !== uri && !hasCJK(own.name) ? own.canonicalURI : void 0;
+  var pick = (own, original) => !hasCJK2(own) && hasCJK2(original) ? original : own;
+  var romanizedCanonical = (uri, own) => isTrack(own?.canonicalURI) && own.canonicalURI !== uri && !hasCJK2(own.name) ? own.canonicalURI : void 0;
   var allowsSibling = (track) => !track.performanceLanguages?.length || track.performanceLanguages.some((l) => ["ja", "und", "zxx"].includes(l));
   var namedArtists = (track, names, authorities, aliases, preserveCJK = false) => track && { ...track, artists: (track.artists ?? []).map((a) => {
     const authority = authorities?.get(a.uri), alias = aliases?.get(a.uri)?.name;
-    const name = authority && !authority.name ? a.name : hasCJK(authority?.name) ? authority.name : alias || (authority?.name && !(preserveCJK && hasCJK(a.name)) ? authority.name : pick(a.name, names.get(a.uri)));
+    const name = authority && !authority.name ? a.name : hasCJK2(authority?.name) ? authority.name : alias || (authority?.name && !(preserveCJK && hasCJK2(a.name)) ? authority.name : pick(a.name, names.get(a.uri)));
     return { ...a, name };
   }) };
   var safeArtistPositions = (own, original) => (own.artists ?? []).length === (original.artists ?? []).length && !(own.artists ?? []).some((v, i) => (original.artists ?? []).some((w, j) => i !== j && v.uri === w.uri));
@@ -242,7 +345,7 @@
     if (!safeArtistPositions(own, original)) return { ...original, uri: own.uri };
     return { ...original, uri: own.uri, artists: b.map((v, i) => {
       const authority = authorities?.get(a[i].uri), alias = aliases?.get(a[i].uri)?.name;
-      const name = authority && !authority.name ? a[i].name : hasCJK(authority?.name) ? authority.name : authority ? alias || authority.name : alias || v.name;
+      const name = authority && !authority.name ? a[i].name : hasCJK2(authority?.name) ? authority.name : authority ? alias || authority.name : alias || v.name;
       return { ...v, uri: a[i].uri, name };
     }) };
   }
@@ -250,15 +353,15 @@
     const own = all.get(uri);
     if (!own?.tracks) return void 0;
     const linked = all.get(own.originalURI ?? own.canonicalURI);
-    return !hasCJK(own.name) && linked?.tracks ? linked : own;
+    return !hasCJK2(own.name) && linked?.tracks ? linked : own;
   }
   function albumOriginal(own, all) {
-    if (!own || hasCJK(own.name) || !own.isrc || !own.duration || !own.number || !own.disc) return void 0;
+    if (!own || hasCJK2(own.name) || !own.isrc || !own.duration || !own.number || !own.disc) return void 0;
     const album = preferredAlbum(own.albumURI, all);
     if (!album || !album.tracks.length || album.tracks.some((uri) => !all.has(uri))) return void 0;
     const matches = album.tracks.map((uri) => all.get(uri)).filter((t) => t.isrc === own.isrc);
     const match = matches.length === 1 ? matches[0] : void 0;
-    return match && hasCJK(match.name) && match.duration === own.duration && match.number === own.number && match.disc === own.disc ? match : void 0;
+    return match && hasCJK2(match.name) && match.duration === own.duration && match.number === own.number && match.disc === own.disc ? match : void 0;
   }
   function directCompatible(own, target) {
     return !(own?.isrc && target?.isrc && own.isrc !== target.isrc && own.duration && target.duration && own.duration !== target.duration);
@@ -266,10 +369,10 @@
   function canonicalUnresolved(uri, own, all) {
     if (!own.canonicalURI || own.canonicalURI === uri) return true;
     const target = all.get(own.canonicalURI);
-    return !!target && (!hasCJK(target.name) || !directCompatible(own, target));
+    return !!target && (!hasCJK2(target.name) || !directCompatible(own, target));
   }
   function indirectOriginal(uri, own, all, reverse) {
-    if (!own || hasCJK(own.name) || !own.isrc || !own.duration || !own.number || !own.disc || !canonicalUnresolved(uri, own, all)) return void 0;
+    if (!own || hasCJK2(own.name) || !own.isrc || !own.duration || !own.number || !own.disc || !canonicalUnresolved(uri, own, all)) return void 0;
     const link = own.canonicalURI || uri, albums = /* @__PURE__ */ new Set();
     for (const candidateURI of reverse.get(uri) ?? []) {
       const album = all.get(candidateURI)?.albumURI;
@@ -286,7 +389,7 @@
       if (!album?.tracks?.length || album.complete === false || album.tracks.some((t) => !all.has(t))) continue;
       const matches = album.tracks.map((t) => all.get(t)).filter((t) => t.isrc === own.isrc);
       const candidate = matches.length === 1 ? matches[0] : void 0;
-      if (!candidate || !hasCJK(candidate.name) || candidate.duration !== own.duration || candidate.number !== own.number || candidate.disc !== own.disc || candidate.canonicalURI !== link) continue;
+      if (!candidate || !hasCJK2(candidate.name) || candidate.duration !== own.duration || candidate.number !== own.number || candidate.disc !== own.disc || candidate.canonicalURI !== link) continue;
       if (match && match !== candidate) return void 0;
       match = candidate;
     }
@@ -295,7 +398,7 @@
   function selectedOriginal(uri, own, all, reverse) {
     if (!own?.name) return void 0;
     const direct = all.get(romanizedCanonical(uri, own));
-    if (direct && hasCJK(direct.name) && directCompatible(own, direct)) return direct;
+    if (direct && hasCJK2(direct.name) && directCompatible(own, direct)) return direct;
     return albumOriginal(own, all) ?? indirectOriginal(uri, own, all, reverse);
   }
   function failure(message, uris, cause) {
@@ -310,11 +413,12 @@
   }
   var Resolver = class {
     constructor({ request, store, isStrict = () => false, log = () => {
-    }, scope = "US:premium" }) {
+    }, scope = "US:premium", apple }) {
       this.request = request;
       this.store = store;
       this.isStrict = isStrict;
       this.log = log;
+      this.apple = apple;
       this.scope = `lookup-v1:zh-Hans,ja:${scope}`;
       this.cache = /* @__PURE__ */ new Map();
       this.clients = /* @__PURE__ */ new Map();
@@ -351,6 +455,7 @@
       this.artistAuthorities.clear();
       this.verifiedAliases.clear();
       this.observedUris.clear();
+      this.apple?.clear();
     }
     lookupChanges() {
       return {
@@ -369,11 +474,11 @@
       if (result.generation !== void 0 && result.generation !== this.generation) throw abortError();
     }
     stats() {
-      return { cachedEntities: this.cache.size, clientEntities: this.clients.size, viewedEntities: this.observedUris.size, artistNames: this.names.size, verifiedAliases: this.verifiedAliases.size, active: this.active, queued: this.queue.length, requests: this.requests, maxActive: this.maxActive };
+      return { ...this.apple?.stats(), cachedEntities: this.cache.size, clientEntities: this.clients.size, viewedEntities: this.observedUris.size, artistNames: this.names.size, verifiedAliases: this.verifiedAliases.size, active: this.active, queued: this.queue.length, requests: this.requests, maxActive: this.maxActive };
     }
     index(map) {
       for (const [uri, track] of map) {
-        if (!isTrack(uri) || !hasCJK(track.name) || !isTrack(track.canonicalURI) || track.canonicalURI === uri) continue;
+        if (!isTrack(uri) || !hasCJK2(track.name) || !isTrack(track.canonicalURI) || track.canonicalURI === uri) continue;
         if (!this.reverse.has(track.canonicalURI)) this.reverse.set(track.canonicalURI, /* @__PURE__ */ new Set());
         this.reverse.get(track.canonicalURI).add(uri);
       }
@@ -580,12 +685,12 @@
       for (const uri of uris) {
         const track = this.cache.get(uri), direct = this.cache.get(romanizedCanonical(uri, track));
         if (isAlbum(uri)) albums.add(uri);
-        else if (track && !hasCJK(track.name) && track.isrc && track.albumURI && !(direct && hasCJK(direct.name) && directCompatible(track, direct))) albums.add(track.albumURI);
+        else if (track && !hasCJK2(track.name) && track.isrc && track.albumURI && !(direct && hasCJK2(direct.name) && directCompatible(track, direct))) albums.add(track.albumURI);
       }
       await this.query(albums, context);
       const linked = [...albums].flatMap((uri) => {
         const a = this.cache.get(uri);
-        return a && !hasCJK(a.name) && isAlbum(a.originalURI) && a.originalURI !== uri ? [a.originalURI] : [];
+        return a && !hasCJK2(a.name) && isAlbum(a.originalURI) && a.originalURI !== uri ? [a.originalURI] : [];
       });
       await this.query(linked, context);
       const tracks = [...albums].flatMap((uri) => {
@@ -599,7 +704,7 @@
       const sourceAlbums = /* @__PURE__ */ new Set(), needed = /* @__PURE__ */ new Set();
       for (const uri of uris) {
         const own = this.cache.get(uri), album = this.cache.get(own?.albumURI);
-        if (!own || hasCJK(own.name) || !own.isrc || albumOriginal(own, this.cache) || !canonicalUnresolved(uri, own, this.cache)) continue;
+        if (!own || hasCJK2(own.name) || !own.isrc || albumOriginal(own, this.cache) || !canonicalUnresolved(uri, own, this.cache)) continue;
         for (const candidate of this.reverse.get(uri) ?? []) needed.add(candidate);
         if (allowsSibling(own) && album?.tracks && (!album.originalURI || album.originalURI === own.albumURI)) {
           sourceAlbums.add(own.albumURI);
@@ -631,7 +736,7 @@
         if (alias?.name) names.set(uri, alias.name);
         if (!authority) continue;
         if (!authority.name) names.delete(uri);
-        else names.set(uri, hasCJK(authority.name) ? authority.name : this.verifiedAliases.get(uri)?.name || authority.name);
+        else names.set(uri, hasCJK2(authority.name) ? authority.name : this.verifiedAliases.get(uri)?.name || authority.name);
       }
     }
     learnVerifiedAliases(own, original) {
@@ -639,7 +744,7 @@
       if (!own?.isrc || own.isrc !== original?.isrc || !own.duration || own.duration !== original.duration || !safeArtistPositions(own, original)) return changed;
       for (let i = 0; i < own.artists.length; i++) {
         const source = own.artists[i], candidate = original.artists[i], authority = this.artistAuthorities.get(source.uri);
-        if (hasCJK(source.name) || !hasCJK(candidate.name) || authority && (!authority.name || hasCJK(authority.name))) continue;
+        if (hasCJK2(source.name) || !hasCJK2(candidate.name) || authority && (!authority.name || hasCJK2(authority.name))) continue;
         const prior = this.verifiedAliases.get(source.uri);
         if (prior?.conflict) continue;
         if (prior && prior.name !== candidate.name) this.verifiedAliases.set(source.uri, { conflict: true });
@@ -659,9 +764,9 @@
       for (const uri of missing) {
         if (!zh.has(uri)) continue;
         const name = zh.get(uri);
-        this.artistAuthorities.set(uri, { name, language: "zh-Hans", complete: !name || hasCJK(name) });
+        this.artistAuthorities.set(uri, { name, language: "zh-Hans", complete: !name || hasCJK2(name) });
         this.dirty.authorities.set(uri, this.artistAuthorities.get(uri));
-        if (name?.length && !hasCJK(name)) japanese.push(uri);
+        if (name?.length && !hasCJK2(name)) japanese.push(uri);
       }
       const ja = await this.query(japanese, context, { artist: true, language: "ja", parallel: false });
       if (context.generation !== this.generation) return;
@@ -673,6 +778,34 @@
         this.dirty.authorities.set(uri, this.artistAuthorities.get(uri));
       }
       this.applyArtistAuthorities(names);
+    }
+    // Apple Music names for songs still without CJK after the Spotify paths; failures never reach context.failures.
+    async appleStep(tracks, albums, signal) {
+      if (!this.apple?.isEnabled()) return;
+      const own = (uri) => merge(this.clients.get(uri), this.cache.get(uri));
+      const latin = [...tracks].filter(([, preferred]) => !hasCJK2(preferred.name)).map(([uri]) => uri);
+      const stale = unique(latin.map((uri) => own(uri)?.albumURI).filter((uri) => {
+        const album = this.cache.get(uri);
+        return album && !("upc" in album);
+      }));
+      if (stale.length) await this.query(stale, { signal, failures: [], stopped: void 0, generation: this.generation }, { cached: false });
+      const wanted = /* @__PURE__ */ new Map();
+      for (const uri of latin) {
+        const track = own(uri), album = this.cache.get(track?.albumURI);
+        if (appleEntry(track, album)) wanted.set(uri, { own: track, album });
+      }
+      await this.apple.step(wanted);
+      for (const uri of latin) {
+        const choice = this.apple.titles.get(uri);
+        if (!choice) continue;
+        const preferred = tracks.get(uri);
+        const appleAlbum = !hasCJK2(preferred.albumName) && preferred.albumURI === own(uri)?.albumURI ? this.apple.albumNames.get(preferred.albumURI) : void 0;
+        tracks.set(uri, { ...preferred, name: choice.name, ...appleAlbum ? { albumName: appleAlbum, appleAlbum: true } : {} });
+      }
+      for (const [uri, album] of albums) {
+        const name = this.apple.albumNames.get(uri);
+        if (name && !hasCJK2(album.name)) albums.set(uri, { ...album, name });
+      }
     }
     async resolve(requested, { signal } = {}) {
       const uris = unique(requested).filter((uri) => isTrack(uri) || isAlbum(uri) || isArtist(uri));
@@ -686,7 +819,7 @@
       const artists = new Set(uris.filter(isArtist));
       for (const uri of uris) {
         const own = this.cache.get(uri), original = selectedOriginal(uri, own, this.cache, this.reverse);
-        for (const a of [...own?.artists ?? [], ...original?.artists ?? []]) if (!hasCJK(a.name)) artists.add(a.uri);
+        for (const a of [...own?.artists ?? [], ...original?.artists ?? []]) if (!hasCJK2(a.name)) artists.add(a.uri);
       }
       await this.artistOriginals(artists, names, context);
       const tracks = /* @__PURE__ */ new Map(), sourceTracks = /* @__PURE__ */ new Map(), albums = /* @__PURE__ */ new Map();
@@ -705,6 +838,7 @@
         const preferred = namedArtists(namedOriginal ? adopt(own, namedOriginal, this.artistAuthorities, this.verifiedAliases) : own, names, this.artistAuthorities, this.verifiedAliases);
         tracks.set(uri, preferred);
       }
+      await this.appleStep(tracks, albums, signal);
       if (context.generation !== this.generation) throw abortError();
       this.applyArtistAuthorities(names);
       this.names = new Map(names);
@@ -933,7 +1067,8 @@
   var ROLES = { title: "Title", artists: "Artist", album: "Album" };
   var entityPattern = /^spotify:(track|album|artist):[A-Za-z0-9]+$/;
   var hasText = (value) => typeof value === "string" && value.length <= 4096 && value.trim().length > 0;
-  var upgrades = (old, name) => hasText(name) && !hasCJK(old) && hasCJK(name);
+  var upgrades = (old, name) => hasText(name) && !hasCJK2(old) && hasCJK2(name);
+  var namesAlbum = (preferred, albumURI) => !preferred.appleAlbum || albumURI === preferred.albumURI;
   var presented = (old, name, previous) => hasText(previous) && [`${name}\uFF5C${previous}`, `${name} - ${previous}`].includes(old);
   var retitles = (old, name, previous) => upgrades(old, name) || hasText(name) && presented(old, name, previous);
   var structured = (original, version, preferred) => hasText(preferred.originalTitle) && upgrades(`${original ?? ""} ${version ?? ""}`, `${preferred.originalTitle} ${preferred.versionTitle || ""}`);
@@ -1183,7 +1318,8 @@
       const old = previousWire(bytes3, 178);
       const names = (preferred.artists ?? []).map((artist) => mapGet(resolved.artistNames, artist.uri) || artist.name);
       const title = retitles(old.title, preferred.name, previousTitle);
-      const album2 = hasText(preferred.albumURI) && upgrades(old.album, preferred.albumName);
+      const parent = find(bytes3, 4);
+      const album2 = hasText(preferred.albumURI) && upgrades(old.album, preferred.albumName) && namesAlbum(preferred, parent?.wire === 2 ? stringAt(parent.data, 2) : void 0);
       const artists = names.length > 0 && upgrades((old.artists ?? []).join(", "), names.join(", "));
       const items = fields(bytes3);
       const renamed = artists ? void 0 : new Map(items.filter((field) => field.field === 5 && field.wire === 2).flatMap((field) => {
@@ -1214,7 +1350,7 @@
       if (field.wire !== 2) return field.raw;
       if (field.field === 2 && retitles(decode(field), preferred.name, previousTitle)) return ld(2, preferred.name);
       if ([27, 28].includes(field.field) && pair) return ld(field.field, field.field === 27 ? preferred.originalTitle : preferred.versionTitle || "");
-      if (field.field === 3 && upgrades(stringAt(field.data, 2), preferred.albumName)) return ld(3, replaceString(field.data, 2, preferred.albumName));
+      if (field.field === 3 && upgrades(stringAt(field.data, 2), preferred.albumName) && namesAlbum(preferred, gidToURI(find(field.data, 1)?.data, "album"))) return ld(3, replaceString(field.data, 2, preferred.albumName));
       if ([4, 32].includes(field.field)) {
         const artistURI = gidToURI(find(field.data, 1)?.data, "artist");
         const selected = preferred.artists?.find((artist) => artist.uri === artistURI);
@@ -1235,7 +1371,7 @@
         for (const key2 of ["versionTitle", "version_title"]) if (key2 in object) object[key2] = preferred.versionTitle || "";
       }
       const album = object.albumOfTrack ?? object.album ?? object.contentHierarchyParent;
-      if (album && upgrades(displayName(album), preferred.albumName)) {
+      if (album && upgrades(displayName(album), preferred.albumName) && namesAlbum(preferred, contextualURI(album, "album"))) {
         setName(album, preferred.albumName);
         if (priority !== 2 && hasText(preferred.albumURI) && "uri" in album) album.uri = preferred.albumURI;
       }
@@ -1506,7 +1642,7 @@
     const artistKeys = Object.keys(metadata).filter((key2) => /^artist_name(?::\d+)?$/.test(key2)).sort((a, b) => Number(a.split(":")[1] || 0) - Number(b.split(":")[1] || 0));
     if (artistKeys.length) before.artists = artistKeys.every((key2) => hasText(metadata[key2])) ? artistKeys.map((key2) => metadata[key2]) : [];
     if ("title" in metadata && retitles(metadata.title, preferred.name, previousTitle)) metadata.title = preferred.name;
-    if ("album_title" in metadata && upgrades(metadata.album_title, preferred.albumName)) metadata.album_title = preferred.albumName;
+    if ("album_title" in metadata && upgrades(metadata.album_title, preferred.albumName) && namesAlbum(preferred, metadata.album_uri)) metadata.album_title = preferred.albumName;
     if (structured(metadata.original_title, metadata.version_title, preferred)) {
       if ("original_title" in metadata) metadata.original_title = preferred.originalTitle;
       if ("version_title" in metadata) metadata.version_title = preferred.versionTitle || "";
@@ -2145,7 +2281,7 @@
     return true;
   }
   function createSettings(storage = globalThis.localStorage) {
-    let value = { strict: false, logging: false, installChoice: false, combineTitles: true };
+    let value = { strict: false, logging: false, installChoice: false, combineTitles: true, appleLookup: true };
     try {
       value = { ...value, ...JSON.parse(storage.getItem(SETTINGS_KEY) || "{}") };
     } catch {
@@ -2162,6 +2298,9 @@
       },
       get combineTitles() {
         return value.combineTitles !== false;
+      },
+      get appleLookup() {
+        return value.appleLookup !== false;
       },
       snapshot() {
         return { ...value };
@@ -2262,6 +2401,12 @@
         }
       });
       element("p", "Show changed songs as Original title\uFF5CPrevious title. Turn off to show only the original title.", body);
+      let metadata;
+      checkbox(body, "Apple Music Lookup", settings.appleLookup, (value) => {
+        settings.update({ appleLookup: value });
+        if (metadata) metadata.checked = true;
+      });
+      element("p", "When Spotify has no Japanese name for a song, look it up on Apple Music by the album UPC (sent to itunes.apple.com). Changing this preselects Refresh Viewed Spotify Metadata below.", body);
       checkbox(body, "Strict Mode", settings.strict, (value) => settings.update({ strict: value }));
       element("p", "Strict Mode blocks enhanced responses when a lookup or parsing fails. It can prevent pages from loading.", body);
       checkbox(body, "Diagnostic logging", settings.logging, (value) => settings.update({ logging: value }));
@@ -2273,7 +2418,7 @@
       });
       element("hr", void 0, body);
       const plugin = checkbox(body, "Reset Plugin Cache", false);
-      const metadata = checkbox(body, "Refresh Viewed Spotify Metadata", false);
+      metadata = checkbox(body, "Refresh Viewed Spotify Metadata", false);
       element("p", "Metadata refresh covers entities observed by this extension. Playback resume, login, audio downloads and other extensions are retained.", body);
       element("p", "Playback resume reset is unavailable in a desktop extension.", body);
       button(body, "Apply", async () => {
@@ -2334,8 +2479,8 @@
   }
 
   // src/index.mjs
-  var BUILD = false ? "source-development" : "5acefc37dc69";
-  var VERSION = false ? void 0 : "1.1.4";
+  var BUILD = false ? "source-development" : "68459dbe65e0";
+  var VERSION = false ? void 0 : "2.0.0";
   var CHANNEL = VERSION ? "release" : "local-development";
   var NAME = "JP Original Title (Spicetify)";
   var STARTUP = /* @__PURE__ */ Symbol.for("JPOriginalTitle.startup");
@@ -2401,7 +2546,8 @@
       const request = (components.createRequest ?? createRequest)({ Spicetify: S, fetch: originalFetch, log });
       const market = /^[A-Z]{2}$/.test(S.Platform.Session?.market ?? "") ? S.Platform.Session.market : "US";
       const product = S.Platform.initialProductState?.product === "free" ? "free" : "premium";
-      const resolver = new (components.Resolver ?? Resolver)({ request, store, scope: `${market}:${product}`, isStrict: () => settings.strict, log });
+      const apple = new (components.AppleLookup ?? AppleLookup)({ fetch: originalFetch, isEnabled: () => settings.appleLookup, log });
+      const resolver = new (components.Resolver ?? Resolver)({ request, store, scope: `${market}:${product}`, isStrict: () => settings.strict, log, apple });
       cleanups.push(() => resolver.clear());
       const transformer = (components.createTransformer ?? createTransformer)({ resolver, store, isStrict: () => settings.strict, combineTitles: () => settings.combineTitles, log });
       const hooks = (components.installHooks ?? installHooks)({ Spicetify: S, transformer, isStrict: () => settings.strict, log });

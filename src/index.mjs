@@ -1,4 +1,5 @@
 import { Resolver } from './resolver.mjs';
+import { AppleLookup } from './apple.mjs';
 import { Store } from './storage.mjs';
 import { createTransformer } from './transform.mjs';
 import { createRequest } from './network.mjs';
@@ -58,7 +59,8 @@ export async function start({ host = globalThis, components = {}, now = Date.now
   const request = (components.createRequest ?? createRequest)({ Spicetify: S, fetch: originalFetch, log });
   const market = /^[A-Z]{2}$/.test(S.Platform.Session?.market ?? '') ? S.Platform.Session.market : 'US';
   const product = S.Platform.initialProductState?.product === 'free' ? 'free' : 'premium';
-  const resolver = new (components.Resolver ?? Resolver)({ request, store, scope: `${market}:${product}`, isStrict: () => settings.strict, log });
+  const apple = new (components.AppleLookup ?? AppleLookup)({ fetch: originalFetch, isEnabled: () => settings.appleLookup, log });
+  const resolver = new (components.Resolver ?? Resolver)({ request, store, scope: `${market}:${product}`, isStrict: () => settings.strict, log, apple });
   cleanups.push(() => resolver.clear());
   const transformer = (components.createTransformer ?? createTransformer)({ resolver, store, isStrict: () => settings.strict, combineTitles: () => settings.combineTitles, log });
   const hooks = (components.installHooks ?? installHooks)({ Spicetify: S, transformer, isStrict: () => settings.strict, log });

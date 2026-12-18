@@ -1,4 +1,5 @@
 import { decodeMetadata } from './wire.mjs';
+import { appleEntry } from './apple.mjs';
 
 export const hasCJK = value => /[\u1100-\u11ff\u3040-\u30ff\u3130-\u318f\u31f0-\u31ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af\uf900-\ufaff\uff66-\uff9f]/.test(value ?? '');
 export const japaneseNameCandidate = value => /[\u3040-\u309f\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]/.test(value ?? '');
@@ -92,8 +93,8 @@ function failure(message, uris, cause) {
 function abortError() { const error = new Error('Lookup cancelled'); error.name = 'AbortError'; return error; }
 
 export class Resolver {
-  constructor({ request, store, isStrict = () => false, log = () => {}, scope = 'US:premium' }) {
-    this.request = request; this.store = store; this.isStrict = isStrict; this.log = log;
+  constructor({ request, store, isStrict = () => false, log = () => {}, scope = 'US:premium', apple }) {
+    this.request = request; this.store = store; this.isStrict = isStrict; this.log = log; this.apple = apple;
     this.scope = `lookup-v1:zh-Hans,ja:${scope}`;
     this.cache = new Map(); this.clients = new Map(); this.reverse = new Map(); this.names = new Map(); this.artistAuthorities = new Map(); this.verifiedAliases = new Map(); this.observedUris = new Set();
     this.active = 0; this.queue = []; this.requests = 0; this.maxActive = 0; this.generation = 0;
@@ -114,6 +115,7 @@ export class Resolver {
     this.inFlight.clear();
     for (const map of Object.values(this.dirty)) map.clear();
     this.cache.clear(); this.clients.clear(); this.reverse.clear(); this.names.clear(); this.artistAuthorities.clear(); this.verifiedAliases.clear(); this.observedUris.clear();
+    this.apple?.clear();
   }
   lookupChanges() {
     return { scope: this.scope, generation: this.generation,
@@ -126,7 +128,7 @@ export class Resolver {
     }
   }
   assertCurrent(result) { if (result.generation !== undefined && result.generation !== this.generation) throw abortError(); }
-  stats() { return { cachedEntities: this.cache.size, clientEntities: this.clients.size, viewedEntities: this.observedUris.size, artistNames: this.names.size, verifiedAliases: this.verifiedAliases.size, active: this.active, queued: this.queue.length, requests: this.requests, maxActive: this.maxActive }; }
+  stats() { return { ...this.apple?.stats(), cachedEntities: this.cache.size, clientEntities: this.clients.size, viewedEntities: this.observedUris.size, artistNames: this.names.size, verifiedAliases: this.verifiedAliases.size, active: this.active, queued: this.queue.length, requests: this.requests, maxActive: this.maxActive }; }
   index(map) {
     for (const [uri, track] of map) {
       if (!isTrack(uri) || !hasCJK(track.name) || !isTrack(track.canonicalURI) || track.canonicalURI === uri) continue;
@@ -382,6 +384,32 @@ export class Resolver {
     }
     this.applyArtistAuthorities(names);
   }
+  // Apple Music names for songs still without CJK after the Spotify paths; failures never reach context.failures.
+  async appleStep(tracks, albums, signal) {
+    if (!this.apple?.isEnabled()) return;
+    const own = uri => merge(this.clients.get(uri), this.cache.get(uri));
+    const latin = [...tracks].filter(([, preferred]) => !hasCJK(preferred.name)).map(([uri]) => uri);
+    // Album entries cached before v1.2 carry no UPC field; fetch those again once.
+    const stale = unique(latin.map(uri => own(uri)?.albumURI).filter(uri => { const album = this.cache.get(uri); return album && !('upc' in album); }));
+    if (stale.length) await this.query(stale, { signal, failures: [], stopped: undefined, generation: this.generation }, { cached: false });
+    const wanted = new Map();
+    for (const uri of latin) {
+      const track = own(uri), album = this.cache.get(track?.albumURI);
+      if (appleEntry(track, album)) wanted.set(uri, { own: track, album });
+    }
+    await this.apple.step(wanted);
+    for (const uri of latin) {
+      const choice = this.apple.titles.get(uri);
+      if (!choice) continue;
+      const preferred = tracks.get(uri);
+      const appleAlbum = !hasCJK(preferred.albumName) && preferred.albumURI === own(uri)?.albumURI ? this.apple.albumNames.get(preferred.albumURI) : undefined;
+      tracks.set(uri, { ...preferred, name: choice.name, ...(appleAlbum ? { albumName: appleAlbum, appleAlbum: true } : {}) });
+    }
+    for (const [uri, album] of albums) {
+      const name = this.apple.albumNames.get(uri);
+      if (name && !hasCJK(album.name)) albums.set(uri, { ...album, name });
+    }
+  }
   async resolve(requested, { signal } = {}) {
     const uris = unique(requested).filter(uri => isTrack(uri) || isAlbum(uri) || isArtist(uri));
     for (const uri of uris) this.observedUris.add(uri);
@@ -409,6 +437,7 @@ export class Resolver {
       const preferred = namedArtists(namedOriginal ? adopt(own, namedOriginal, this.artistAuthorities, this.verifiedAliases) : own, names, this.artistAuthorities, this.verifiedAliases);
       tracks.set(uri, preferred);
     }
+    await this.appleStep(tracks, albums, signal);
     if (context.generation !== this.generation) throw abortError();
     this.applyArtistAuthorities(names);
     this.names = new Map(names);
