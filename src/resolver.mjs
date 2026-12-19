@@ -95,7 +95,7 @@ function abortError() { const error = new Error('Lookup cancelled'); error.name 
 export class Resolver {
   constructor({ request, store, isStrict = () => false, log = () => {}, scope = 'US:premium', apple }) {
     this.request = request; this.store = store; this.isStrict = isStrict; this.log = log; this.apple = apple;
-    this.scope = `lookup-v1:zh-Hans,ja:${scope}`;
+    this.scope = `lookup-v2:zh-Hans,ja:${scope}`;
     this.cache = new Map(); this.clients = new Map(); this.reverse = new Map(); this.names = new Map(); this.artistAuthorities = new Map(); this.verifiedAliases = new Map(); this.observedUris = new Set();
     this.active = 0; this.queue = []; this.requests = 0; this.maxActive = 0; this.generation = 0;
     this.inFlight = new Map();
@@ -384,20 +384,22 @@ export class Resolver {
     }
     this.applyArtistAuthorities(names);
   }
-  // Apple Music names for songs still without CJK after the Spotify paths; failures never reach context.failures.
-  async appleStep(tracks, albums, signal) {
+  // Apple Music names for songs still without CJK after the Spotify paths. A failed or unfinished step reaches
+  // context.failures only in strict mode, which then blocks the response.
+  async appleStep(tracks, albums, context) {
     if (!this.apple?.isEnabled()) return;
     const own = uri => merge(this.clients.get(uri), this.cache.get(uri));
     const latin = [...tracks].filter(([, preferred]) => !hasCJK(preferred.name)).map(([uri]) => uri);
-    // Album entries cached before v1.2 carry no UPC field; fetch those again once.
-    const stale = unique(latin.map(uri => own(uri)?.albumURI).filter(uri => { const album = this.cache.get(uri); return album && !('upc' in album); }));
-    if (stale.length) await this.query(stale, { signal, failures: [], stopped: undefined, generation: this.generation }, { cached: false });
     const wanted = new Map();
     for (const uri of latin) {
       const track = own(uri), album = this.cache.get(track?.albumURI);
       if (appleEntry(track, album)) wanted.set(uri, { own: track, album });
     }
-    await this.apple.step(wanted);
+    const outcome = await this.apple.step(wanted);
+    if (outcome?.failed && this.isStrict()) {
+      const error = Object.assign(new Error('Apple Music lookup failed or did not finish in time'), { code: 'JPT_APPLE_FAILED' });
+      context.failures.push(error);
+    }
     for (const uri of latin) {
       const choice = this.apple.titles.get(uri);
       if (!choice) continue;
@@ -437,7 +439,7 @@ export class Resolver {
       const preferred = namedArtists(namedOriginal ? adopt(own, namedOriginal, this.artistAuthorities, this.verifiedAliases) : own, names, this.artistAuthorities, this.verifiedAliases);
       tracks.set(uri, preferred);
     }
-    await this.appleStep(tracks, albums, signal);
+    await this.appleStep(tracks, albums, context);
     if (context.generation !== this.generation) throw abortError();
     this.applyArtistAuthorities(names);
     this.names = new Map(names);

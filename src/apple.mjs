@@ -1,8 +1,9 @@
 // Apple Music lookup (plan step 5, Mac): iTunes Lookup by the Spotify album UPC, after the Spotify lookups of
-// one response. Results stay in process memory; every failure passes through, also in strict mode.
+// one response. Results stay in process memory. A failure passes through, except in strict mode, where a step that
+// did not finish in time or had a failed request blocks the response (the resolver decides).
 
 export const APPLE_LOOKUP = 'https://itunes.apple.com/lookup';
-const STEP_LIMIT_MS = 5000, REQUEST_TIMEOUT_MS = 3000, CONCURRENCY = 3;
+const STEP_LIMIT_MS = 5000, REQUEST_TIMEOUT_MS = 3000, CONCURRENCY = 10;
 const kanjiOrHiragana = value => /[\u3040-\u309f\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]/.test(value ?? '');
 const kanaOrKanji = value => /[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uff66-\uff9f]/.test(value ?? '');
 const hasCJK = value => /[\u1100-\u11ff\u3040-\u30ff\u3130-\u318f\u31f0-\u31ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af\uf900-\ufaff\uff66-\uff9f]/.test(value ?? '');
@@ -48,22 +49,25 @@ export class AppleLookup {
       this.requests++; run.requests++;
       const response = await this.send(`${APPLE_LOOKUP}?upc=${encodeURIComponent(upc)}&entity=song&country=jp`,
         { method: 'GET', credentials: 'omit', cache: 'no-store', signal: controller.signal });
-      if (response.status === 403 || response.status === 429) { run.stopped = true; return; }
-      if (!response.ok) return;
+      if (response.status === 403 || response.status === 429) { run.stopped = true; run.failed = true; return; }
+      if (response.status === 404) return;
+      if (!response.ok) { run.failed = true; return; }
       const body = await response.json();
       if (Array.isArray(body?.results)) this.results.set(upc, body.results);
-    } catch { /* Failures pass through and are not cached. */ }
+      else run.failed = true;
+    } catch { run.failed = true; /* Failures are not cached. */ }
     finally { clearTimeout(timer); }
   }
   // tracks: URI -> { own, album } with album the Spotify source album (with UPC and track list).
+  // Returns { failed }: true when the step did not finish in time or a request failed (no match is not a failure).
   async step(tracks) {
-    if (!this.isEnabled() || !tracks.size) return;
-    const run = { stopped: false, requests: 0 }, started = Date.now();
+    if (!this.isEnabled() || !tracks.size) return { failed: false };
+    const run = { stopped: false, failed: false, requests: 0 }, started = Date.now();
     const upcs = [...new Set([...tracks.values()].map(t => t.album.upc))].filter(upc => !this.results.has(upc));
     const queue = [...upcs];
     const worker = async () => { while (queue.length && !run.stopped) await this.fetchUPC(queue.shift(), run); };
-    let timer;
-    const deadline = new Promise(resolve => { timer = setTimeout(resolve, this.stepLimitMs); });
+    let timer, timedOut = false;
+    const deadline = new Promise(resolve => { timer = setTimeout(() => { timedOut = true; resolve(); }, this.stepLimitMs); });
     await Promise.race([Promise.all(Array.from({ length: Math.min(CONCURRENCY, queue.length) }, worker)), deadline]);
     clearTimeout(timer);
     let adopted = 0;
@@ -75,6 +79,7 @@ export class AppleLookup {
       this.titles.set(uri, choice);
       if (choice.albumName && own.albumURI) this.albumNames.set(own.albumURI, choice.albumName);
     }
-    this.log('apple-step', { ms: Date.now() - started, requests: run.requests, albums: upcs.length, tracks: tracks.size, adopted, stopped: run.stopped });
+    this.log('apple-step', { ms: Date.now() - started, requests: run.requests, albums: upcs.length, tracks: tracks.size, adopted, stopped: run.stopped, failed: run.failed, timedOut });
+    return { failed: run.failed || timedOut };
   }
 }

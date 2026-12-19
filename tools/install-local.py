@@ -212,7 +212,7 @@ def install(config_path):
         rows.append({'path': str(plan['path']), 'backup': str(saved) if plan['before'] is not None else None,
                      'before_sha256': digest(plan['before']), 'installed_sha256': digest(plan['after'])})
     manifest = backup / 'manifest.json'
-    record = {'name': 'JP Original Title (Spicetify)', 'channel': 'local-development',
+    record = {'name': 'CJK Original Element (Spicetify)', 'channel': 'local-development',
               'state': 'prepared', 'files': rows, 'preserved_assets': guards}
     manifest_write(manifest, record)
     created_directories = []

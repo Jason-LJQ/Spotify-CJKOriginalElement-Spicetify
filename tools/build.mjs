@@ -16,7 +16,7 @@ await build({ entryPoints: [`${root}src/index.mjs`], bundle: true,
   outfile: `${root}dist/.jp-original-titles.js.building`, format: 'iife', target: ['chrome120'],
   sourcemap: false, minify: false, legalComments: 'none',
   define: { __JPT_BUILD__: JSON.stringify(buildID), __JPT_VERSION__: JSON.stringify(version) },
-  banner: { js: `// JP Original Title (Spicetify) v${version}` }
+  banner: { js: `// CJK Original Element (Spicetify) v${version}` }
 });
 for (let i = 0; i < sourceNames.length; i++) {
   if (!(await readFile(`${root}src/${sourceNames[i]}`)).equals(sources[i])) {
@@ -26,7 +26,7 @@ for (let i = 0; i < sourceNames.length; i++) {
 }
 await rename(`${root}dist/.jp-original-titles.js.building`, `${root}dist/jp-original-titles.js`);
 const output = await readFile(`${root}dist/jp-original-titles.js`);
-await writeFile(`${root}dist/build.json`, JSON.stringify({ name: 'JP Original Title (Spicetify)',
+await writeFile(`${root}dist/build.json`, JSON.stringify({ name: 'CJK Original Element (Spicetify)',
   channel: 'release', version, buildID, iosBaseline: 'v7.0.4',
   sha256: createHash('sha256').update(output).digest('hex'), bytes: output.length,
   sources: Object.fromEntries(sourceNames.map((name, i) => [name, createHash('sha256').update(sources[i]).digest('hex')])) }, null, 2) + '\n');

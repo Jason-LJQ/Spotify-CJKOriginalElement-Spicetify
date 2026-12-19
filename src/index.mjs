@@ -9,7 +9,7 @@ import { createSettings, installManagement } from './management.mjs';
 const BUILD = typeof __JPT_BUILD__ === 'undefined' ? 'source-development' : __JPT_BUILD__;
 const VERSION = typeof __JPT_VERSION__ === 'undefined' ? undefined : __JPT_VERSION__;
 const CHANNEL = VERSION ? 'release' : 'local-development';
-const NAME = 'JP Original Title (Spicetify)';
+const NAME = 'CJK Original Element (Spicetify)';
 const STARTUP = Symbol.for('JPOriginalTitle.startup');
 export async function start({ host = globalThis, components = {}, now = Date.now,
   sleep = ms => new Promise(resolve => setTimeout(resolve, ms)), schedule = setTimeout, cancelSchedule = clearTimeout } = {}) {
@@ -75,7 +75,7 @@ export async function start({ host = globalThis, components = {}, now = Date.now
   };
   await hooks.refresh?.();
   if (disposed) return null;
-  if (!settings.installChoice) {
+  if (settings.setupVersion !== (VERSION || BUILD)) {
     const timer = schedule(() => {
       if (disposed) return;
       try { management.offerSetup(); } catch (error) { log('setup-prompt-failure', error); }

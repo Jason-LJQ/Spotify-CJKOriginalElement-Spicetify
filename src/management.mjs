@@ -12,12 +12,13 @@ export async function applyResetActions({ plugin, metadata, store, resolver, ref
 }
 
 export function createSettings(storage = globalThis.localStorage) {
-  let value = { strict: false, logging: false, installChoice: false, combineTitles: true, appleLookup: true };
+  let value = { strict: false, logging: false, combineTitles: true, appleLookup: true };
   try { value = { ...value, ...JSON.parse(storage.getItem(SETTINGS_KEY) || '{}') }; } catch { /* Retain safe defaults. */ }
   return {
     get strict() { return value.strict === true; },
     get logging() { return value.logging === true; },
-    get installChoice() { return value.installChoice === true; },
+    // Plugin version (or build) whose cache-clearing prompt was answered; the prompt shows once per version.
+    get setupVersion() { return typeof value.setupVersion === 'string' ? value.setupVersion : undefined; },
     get combineTitles() { return value.combineTitles !== false; },
     get appleLookup() { return value.appleLookup !== false; },
     snapshot() { return { ...value }; },
@@ -43,7 +44,7 @@ export function installManagement({ Spicetify: S, store, resolver, hooks, settin
     return uris.length;
   }
   const saveFile = () => {
-    const report = { name: 'JP Original Title (Spicetify)', channel, version, buildID,
+    const report = { name: 'CJK Original Element (Spicetify)', channel, version, buildID,
       settings: settings.snapshot(), hooks: hooks.status(), lookup: resolver.stats(), storage: store.stats(), diagnostics: diagnostics() };
     const url = URL.createObjectURL(new Blob([JSON.stringify(report, null, 2)], { type: 'application/json' }));
     const anchor = document.createElement('a'); anchor.href = url; anchor.download = 'jp-original-title-diagnostics.json'; anchor.click();
@@ -111,23 +112,24 @@ export function installManagement({ Spicetify: S, store, resolver, hooks, settin
     if (settings.snapshot().lastReset) element('p', `Last reset: ${new Date(settings.snapshot().lastReset).toLocaleString()}`, body);
     const detail = element('details', undefined, body); element('summary', 'Connection Status', detail);
     element('pre', JSON.stringify(hooks.status(), null, 2), detail).style.cssText = 'white-space:pre-wrap;font-size:12px';
-    S.PopupModal.display({ title: 'JP Original Title (Spicetify)', content: body, isLarge: true });
+    S.PopupModal.display({ title: 'CJK Original Element (Spicetify)', content: body, isLarge: true });
   }
-  if (S.Menu?.Item) { const item = new S.Menu.Item('JP Original Title (Spicetify)', false, show); item.register(); disposables.push(() => item.deregister()); }
+  if (S.Menu?.Item) { const item = new S.Menu.Item('CJK Original Element (Spicetify)', false, show); item.register(); disposables.push(() => item.deregister()); }
   if (S.Topbar?.Button) {
-    try { const item = new S.Topbar.Button('JP Original Title', 'edit', show); disposables.push(() => item.element?.remove()); } catch { /* The profile menu remains available. */ }
+    try { const item = new S.Topbar.Button('CJK Original Element', 'edit', show); disposables.push(() => item.element?.remove()); } catch { /* The profile menu remains available. */ }
   }
+  const setupKey = version || buildID;
   function offerSetup() {
-    if (settings.installChoice) return;
+    if (settings.setupVersion === setupKey) return;
     const body = element('div');
     element('p', 'Clear plugin data and refresh metadata already viewed in this session?', body);
     element('p', 'Playback resume and audio downloads are retained.', body);
-    button(body, 'Cancel', () => { settings.update({ installChoice: true }); S.PopupModal.hide(); });
+    button(body, 'Cancel', () => { settings.update({ setupVersion: setupKey }); S.PopupModal.hide(); });
     button(body, 'Confirm', async () => {
       await applyResetActions({ plugin: true, metadata: true, store, resolver, refreshMetadata });
-      settings.update({ installChoice: true }); S.PopupModal.hide();
+      settings.update({ setupVersion: setupKey }); S.PopupModal.hide();
     });
-    S.PopupModal.display({ title: 'JP Original Title (Spicetify)', content: body });
+    S.PopupModal.display({ title: 'CJK Original Element (Spicetify)', content: body });
   }
   return { show, offerSetup, refreshMetadata, dispose() { for (const dispose of disposables.reverse()) dispose(); } };
 }

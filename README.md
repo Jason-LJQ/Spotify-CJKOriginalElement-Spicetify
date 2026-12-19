@@ -1,4 +1,4 @@
-# JP Original Title (Spicetify)
+# CJK Original Element (Spicetify)
 
 Restore original Japanese track, album and artist names in Spotify Desktop, with previous values available in Credits.
 
@@ -25,7 +25,7 @@ The extension does not translate titles, rename playlists, change Spotify's lang
 ## Install from Marketplace
 
 1. Install [Spicetify](https://spicetify.app/) and [Marketplace](https://github.com/spicetify/marketplace).
-2. Open **Marketplace → Extensions** and search for **JP Original Title (Spicetify)**.
+2. Open **Marketplace → Extensions** and search for **CJK Original Element (Spicetify)**.
 3. Install the extension and reload Spotify.
 
 The public repository uses the `spicetify-extensions` topic and a root `manifest.json` for [automatic discovery](https://github.com/spicetify/marketplace/wiki/Publishing-to-Marketplace). A new repository may take time to appear in GitHub's search index or an existing Marketplace session.
@@ -54,13 +54,15 @@ spicetify apply
 
 ## Management and updates
 
-Open **JP Original Title (Spicetify)** in Spotify's profile menu, or use its topbar button.
+Open **CJK Original Element (Spicetify)** in Spotify's profile menu, or use its topbar button.
+
+On first installation and once for each extension version, a prompt offers to clear plugin data and refresh metadata viewed in the session.
 
 **Show original and previous song titles** is on by default. Turn it off to show only the restored song name. Changing it refreshes metadata viewed in this session; reopen existing pages to update their displayed titles. Saved lookups and previous names are retained.
 
 **Apple Music Lookup** is on by default. When a Japanese-language release still has a Latin title after Spotify's own lookups, the extension sends that album's UPC to Apple's public iTunes Lookup service (`itunes.apple.com`, Japan storefront) without cookies or Spotify account data. Lookup failures keep Spotify's values and are retried later in the session. Turning it off stops all Apple requests; changing it preselects **Refresh Viewed Spotify Metadata**.
 
-Diagnostic logging and Strict Mode are off by default. Strict Mode blocks enhanced responses when a lookup or parser fails and can prevent affected pages from loading.
+Diagnostic logging and Strict Mode are off by default. Strict Mode blocks enhanced responses when a lookup or parser fails, or when the Apple Music lookup fails or takes longer than 5 seconds, and can prevent affected pages from loading.
 
 **Reset Plugin Cache** clears this extension's saved lookups, learned names, artist verification and previous fields. **Refresh Viewed Spotify Metadata** expires supported metadata for entities observed in the current session. Settings and the installation-prompt choice survive a plugin-cache reset. Records have no row-count eviction.
 

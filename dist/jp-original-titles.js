@@ -1,4 +1,4 @@
-// JP Original Title (Spicetify) v2.0.0
+// CJK Original Element (Spicetify) v2.0.0
 (() => {
   // src/wire.mjs
   var encoder = new TextEncoder();
@@ -223,7 +223,7 @@
   var APPLE_LOOKUP = "https://itunes.apple.com/lookup";
   var STEP_LIMIT_MS = 5e3;
   var REQUEST_TIMEOUT_MS = 3e3;
-  var CONCURRENCY = 3;
+  var CONCURRENCY = 10;
   var kanjiOrHiragana = (value) => /[\u3040-\u309f\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]/.test(value ?? "");
   var kanaOrKanji = (value) => /[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uff66-\uff9f]/.test(value ?? "");
   var hasCJK = (value) => /[\u1100-\u11ff\u3040-\u30ff\u3130-\u318f\u31f0-\u31ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af\uf900-\ufaff\uff66-\uff9f]/.test(value ?? "");
@@ -277,28 +277,39 @@
         );
         if (response.status === 403 || response.status === 429) {
           run.stopped = true;
+          run.failed = true;
           return;
         }
-        if (!response.ok) return;
+        if (response.status === 404) return;
+        if (!response.ok) {
+          run.failed = true;
+          return;
+        }
         const body = await response.json();
         if (Array.isArray(body?.results)) this.results.set(upc, body.results);
+        else run.failed = true;
       } catch {
+        run.failed = true;
       } finally {
         clearTimeout(timer);
       }
     }
     // tracks: URI -> { own, album } with album the Spotify source album (with UPC and track list).
+    // Returns { failed }: true when the step did not finish in time or a request failed (no match is not a failure).
     async step(tracks) {
-      if (!this.isEnabled() || !tracks.size) return;
-      const run = { stopped: false, requests: 0 }, started = Date.now();
+      if (!this.isEnabled() || !tracks.size) return { failed: false };
+      const run = { stopped: false, failed: false, requests: 0 }, started = Date.now();
       const upcs = [...new Set([...tracks.values()].map((t) => t.album.upc))].filter((upc) => !this.results.has(upc));
       const queue = [...upcs];
       const worker = async () => {
         while (queue.length && !run.stopped) await this.fetchUPC(queue.shift(), run);
       };
-      let timer;
+      let timer, timedOut = false;
       const deadline = new Promise((resolve) => {
-        timer = setTimeout(resolve, this.stepLimitMs);
+        timer = setTimeout(() => {
+          timedOut = true;
+          resolve();
+        }, this.stepLimitMs);
       });
       await Promise.race([Promise.all(Array.from({ length: Math.min(CONCURRENCY, queue.length) }, worker)), deadline]);
       clearTimeout(timer);
@@ -311,7 +322,8 @@
         this.titles.set(uri, choice);
         if (choice.albumName && own.albumURI) this.albumNames.set(own.albumURI, choice.albumName);
       }
-      this.log("apple-step", { ms: Date.now() - started, requests: run.requests, albums: upcs.length, tracks: tracks.size, adopted, stopped: run.stopped });
+      this.log("apple-step", { ms: Date.now() - started, requests: run.requests, albums: upcs.length, tracks: tracks.size, adopted, stopped: run.stopped, failed: run.failed, timedOut });
+      return { failed: run.failed || timedOut };
     }
   };
 
@@ -419,7 +431,7 @@
       this.isStrict = isStrict;
       this.log = log;
       this.apple = apple;
-      this.scope = `lookup-v1:zh-Hans,ja:${scope}`;
+      this.scope = `lookup-v2:zh-Hans,ja:${scope}`;
       this.cache = /* @__PURE__ */ new Map();
       this.clients = /* @__PURE__ */ new Map();
       this.reverse = /* @__PURE__ */ new Map();
@@ -779,22 +791,22 @@
       }
       this.applyArtistAuthorities(names);
     }
-    // Apple Music names for songs still without CJK after the Spotify paths; failures never reach context.failures.
-    async appleStep(tracks, albums, signal) {
+    // Apple Music names for songs still without CJK after the Spotify paths. A failed or unfinished step reaches
+    // context.failures only in strict mode, which then blocks the response.
+    async appleStep(tracks, albums, context) {
       if (!this.apple?.isEnabled()) return;
       const own = (uri) => merge(this.clients.get(uri), this.cache.get(uri));
       const latin = [...tracks].filter(([, preferred]) => !hasCJK2(preferred.name)).map(([uri]) => uri);
-      const stale = unique(latin.map((uri) => own(uri)?.albumURI).filter((uri) => {
-        const album = this.cache.get(uri);
-        return album && !("upc" in album);
-      }));
-      if (stale.length) await this.query(stale, { signal, failures: [], stopped: void 0, generation: this.generation }, { cached: false });
       const wanted = /* @__PURE__ */ new Map();
       for (const uri of latin) {
         const track = own(uri), album = this.cache.get(track?.albumURI);
         if (appleEntry(track, album)) wanted.set(uri, { own: track, album });
       }
-      await this.apple.step(wanted);
+      const outcome = await this.apple.step(wanted);
+      if (outcome?.failed && this.isStrict()) {
+        const error = Object.assign(new Error("Apple Music lookup failed or did not finish in time"), { code: "JPT_APPLE_FAILED" });
+        context.failures.push(error);
+      }
       for (const uri of latin) {
         const choice = this.apple.titles.get(uri);
         if (!choice) continue;
@@ -838,7 +850,7 @@
         const preferred = namedArtists(namedOriginal ? adopt(own, namedOriginal, this.artistAuthorities, this.verifiedAliases) : own, names, this.artistAuthorities, this.verifiedAliases);
         tracks.set(uri, preferred);
       }
-      await this.appleStep(tracks, albums, signal);
+      await this.appleStep(tracks, albums, context);
       if (context.generation !== this.generation) throw abortError();
       this.applyArtistAuthorities(names);
       this.names = new Map(names);
@@ -2281,7 +2293,7 @@
     return true;
   }
   function createSettings(storage = globalThis.localStorage) {
-    let value = { strict: false, logging: false, installChoice: false, combineTitles: true, appleLookup: true };
+    let value = { strict: false, logging: false, combineTitles: true, appleLookup: true };
     try {
       value = { ...value, ...JSON.parse(storage.getItem(SETTINGS_KEY) || "{}") };
     } catch {
@@ -2293,8 +2305,9 @@
       get logging() {
         return value.logging === true;
       },
-      get installChoice() {
-        return value.installChoice === true;
+      // Plugin version (or build) whose cache-clearing prompt was answered; the prompt shows once per version.
+      get setupVersion() {
+        return typeof value.setupVersion === "string" ? value.setupVersion : void 0;
       },
       get combineTitles() {
         return value.combineTitles !== false;
@@ -2332,7 +2345,7 @@
     }
     const saveFile = () => {
       const report = {
-        name: "JP Original Title (Spicetify)",
+        name: "CJK Original Element (Spicetify)",
         channel,
         version,
         buildID,
@@ -2443,35 +2456,36 @@
       const detail = element("details", void 0, body);
       element("summary", "Connection Status", detail);
       element("pre", JSON.stringify(hooks.status(), null, 2), detail).style.cssText = "white-space:pre-wrap;font-size:12px";
-      S.PopupModal.display({ title: "JP Original Title (Spicetify)", content: body, isLarge: true });
+      S.PopupModal.display({ title: "CJK Original Element (Spicetify)", content: body, isLarge: true });
     }
     if (S.Menu?.Item) {
-      const item = new S.Menu.Item("JP Original Title (Spicetify)", false, show);
+      const item = new S.Menu.Item("CJK Original Element (Spicetify)", false, show);
       item.register();
       disposables.push(() => item.deregister());
     }
     if (S.Topbar?.Button) {
       try {
-        const item = new S.Topbar.Button("JP Original Title", "edit", show);
+        const item = new S.Topbar.Button("CJK Original Element", "edit", show);
         disposables.push(() => item.element?.remove());
       } catch {
       }
     }
+    const setupKey = version || buildID;
     function offerSetup() {
-      if (settings.installChoice) return;
+      if (settings.setupVersion === setupKey) return;
       const body = element("div");
       element("p", "Clear plugin data and refresh metadata already viewed in this session?", body);
       element("p", "Playback resume and audio downloads are retained.", body);
       button(body, "Cancel", () => {
-        settings.update({ installChoice: true });
+        settings.update({ setupVersion: setupKey });
         S.PopupModal.hide();
       });
       button(body, "Confirm", async () => {
         await applyResetActions({ plugin: true, metadata: true, store, resolver, refreshMetadata });
-        settings.update({ installChoice: true });
+        settings.update({ setupVersion: setupKey });
         S.PopupModal.hide();
       });
-      S.PopupModal.display({ title: "JP Original Title (Spicetify)", content: body });
+      S.PopupModal.display({ title: "CJK Original Element (Spicetify)", content: body });
     }
     return { show, offerSetup, refreshMetadata, dispose() {
       for (const dispose of disposables.reverse()) dispose();
@@ -2479,10 +2493,10 @@
   }
 
   // src/index.mjs
-  var BUILD = false ? "source-development" : "68459dbe65e0";
+  var BUILD = false ? "source-development" : "b1982bbbbcaf";
   var VERSION = false ? void 0 : "2.0.0";
   var CHANNEL = VERSION ? "release" : "local-development";
-  var NAME = "JP Original Title (Spicetify)";
+  var NAME = "CJK Original Element (Spicetify)";
   var STARTUP = /* @__PURE__ */ Symbol.for("JPOriginalTitle.startup");
   async function start({
     host = globalThis,
@@ -2570,7 +2584,7 @@
       };
       await hooks.refresh?.();
       if (disposed) return null;
-      if (!settings.installChoice) {
+      if (settings.setupVersion !== (VERSION || BUILD)) {
         const timer = schedule(() => {
           if (disposed) return;
           try {

@@ -93,17 +93,18 @@ test('disabled lookup sends nothing', async () => {
   await apple.step(new Map([[uri('track', 1), { own: track(), album: album() }]]));
   assert.equal(net.calls.length, 0);
 });
-test('at most three requests at once; 429 and 403 stop the rest of the response', async () => {
+test('at most ten requests at once; 429 and 403 stop the rest of the response', async () => {
   const many = n => new Map(Array.from({ length: n }, (_, i) => [uri('track', i + 1), { own: track({ uri: uri('track', i + 1) }), album: album({ upc: `UPC${i}` }) }]));
   const net = fakeFetch(async () => { await wait(5); return ok({ results: [] }); });
-  await new AppleLookup({ fetch: net.fetch }).step(many(10));
-  assert.equal(net.calls.length, 10); assert.equal(net.peak(), 3);
+  const outcome = await new AppleLookup({ fetch: net.fetch }).step(many(25));
+  assert.equal(net.calls.length, 25); assert.equal(net.peak(), 10);
+  assert.equal(outcome.failed, false, 'no match is not a failure');
   for (const status of [429, 403]) {
     const limited = fakeFetch(async () => { await wait(5); return { ok: false, status, json: async () => ({}) }; });
     const apple = new AppleLookup({ fetch: limited.fetch });
-    await apple.step(many(10));
-    assert.equal(limited.calls.length, 3, `${status} stops queued requests`);
-    assert.equal(apple.results.size, 0);
+    const stopped = await apple.step(many(25));
+    assert.equal(limited.calls.length, 10, `${status} stops queued requests`);
+    assert.equal(apple.results.size, 0); assert.equal(stopped.failed, true, `${status} is a failure`);
   }
 });
 test('failures are not cached and pass through; step waits at most the limit', async () => {
@@ -111,16 +112,19 @@ test('failures are not cached and pass through; step waits at most the limit', a
   const net = fakeFetch(async () => { if (fail) throw new TypeError('Failed to fetch'); return ok({ results: [collection(1, 3), song(1)] }); });
   const apple = new AppleLookup({ fetch: net.fetch });
   const tracks = new Map([[uri('track', 1), { own: track(), album: album() }]]);
-  await apple.step(tracks);
+  assert.equal((await apple.step(tracks)).failed, true, 'network failure');
   assert.equal(apple.titles.size, 0); assert.equal(apple.results.size, 0);
-  fail = false; await apple.step(tracks);
+  fail = false; assert.equal((await apple.step(tracks)).failed, false);
   assert.equal(net.calls.length, 2); assert.equal(apple.titles.size, 1);
   const malformed = new AppleLookup({ fetch: async () => ({ ok: true, status: 200, json: async () => { throw new SyntaxError('bad'); } }) });
-  await malformed.step(tracks); assert.equal(malformed.titles.size, 0);
+  assert.equal((await malformed.step(tracks)).failed, true, 'malformed JSON'); assert.equal(malformed.titles.size, 0);
+  const missing = new AppleLookup({ fetch: async () => ({ ok: false, status: 404, json: async () => ({}) }) });
+  assert.equal((await missing.step(tracks)).failed, false, '404 is a completed answer');
   const slow = new AppleLookup({ fetch: (url, init) => new Promise((resolve, reject) => init.signal.addEventListener('abort', () => reject(new Error('aborted')))),
     stepLimitMs: 50, timeoutMs: 1000 });
-  const started = Date.now(); await slow.step(tracks);
+  const started = Date.now(); const late = await slow.step(tracks);
   assert.ok(Date.now() - started < 500, 'step limit'); assert.equal(slow.titles.size, 0);
+  assert.equal(late.failed, true, 'not finished in time');
 });
 
 // Resolver integration with Spotify metadata fixtures
@@ -168,24 +172,28 @@ test('resolver output with the switch off equals the output without Apple', asyn
   assert.deepEqual([...a.tracks], [...b.tracks]); assert.deepEqual([...a.albums], [...b.albums]);
   assert.equal(off.net.calls.length, 0);
 });
-test('Apple failures never block delivery, also in strict mode', async () => {
+test('Apple failures block delivery only in strict mode', async () => {
   for (const appleFetch of [async () => { throw new TypeError('Failed to fetch'); }, async () => ({ ok: false, status: 429, json: async () => ({}) })]) {
+    const passed = resolverFixture({ strict: false, appleFetch });
+    const loose = await passed.resolver.resolve([uri('track', 1)]);
+    assert.equal(loose.complete, true); assert.equal(loose.failures.length, 0);
+    assert.equal(loose.tracks.get(uri('track', 1)).name, 'Shitsumon');
     const { resolver } = resolverFixture({ strict: true, appleFetch });
     const result = await resolver.resolve([uri('track', 1)]);
-    assert.equal(result.complete, true); assert.equal(result.failures.length, 0);
-    assert.equal(result.tracks.get(uri('track', 1)).name, 'Shitsumon');
+    assert.equal(result.complete, false); assert.equal(result.failures.length, 1);
+    assert.equal(result.failures[0].code, 'JPT_APPLE_FAILED');
   }
+  const none = resolverFixture({ strict: true, appleFetch: async () => ok({ results: [] }) });
+  const result = await none.resolver.resolve([uri('track', 1)]);
+  assert.equal(result.complete, true, 'Apple without the song is no failure');
 });
-test('album entries cached without a UPC field are fetched again once', async () => {
+test('album entries without a UPC field are not fetched again (caches are cleared per version)', async () => {
   const { resolver, spotify, net } = resolverFixture();
   const stale = parseAlbum(albumValue(album(), false), uri('album', 1)); delete stale.upc;
   resolver.cache.set(uri('album', 1), stale);
   await resolver.resolve([uri('track', 1)]);
-  assert.equal(spotify.filter(batch => batch.includes(uri('album', 1))).length, 1);
-  assert.equal(resolver.cache.get(uri('album', 1)).upc, '4580000000001');
-  assert.equal(net.calls.length, 1);
-  await resolver.resolve([uri('track', 1)]);
-  assert.equal(spotify.filter(batch => batch.includes(uri('album', 1))).length, 1, 'not again');
+  assert.equal(spotify.filter(batch => batch.includes(uri('album', 1))).length, 0);
+  assert.equal(net.calls.length, 0);
 });
 test('ALBUM_V4 field 10 UPC is parsed; other external IDs are ignored', () => {
   const value = concat(ld(2, 'A'), ld(10, concat(ld(1, 'ean'), ld(2, '1'))), ld(10, concat(ld(1, 'upc'), ld(2, '0123'))));
@@ -223,4 +231,8 @@ test('Apple album names rename only the matched album; URIs and field 27 stay', 
   const json = await transformer.rewriteJSON({ data: { trackUnion: { uri: t, name: 'Shitsumon', albumOfTrack: { uri: other, name: 'Shitsumon EP' } } } });
   assert.equal(json.data.trackUnion.name, '質問'); assert.equal(json.data.trackUnion.albumOfTrack.name, 'Shitsumon EP');
   assert.equal(json.data.trackUnion.albumOfTrack.uri, other);
+});
+test('the lookup cache scope is lookup-v2, so lookups stored by earlier versions are not read', () => {
+  const resolver = new Resolver({ request: async () => new Uint8Array(), store: { getArtistNames: () => new Map() }, scope: 'US:premium' });
+  assert.equal(resolver.scope, 'lookup-v2:zh-Hans,ja:US:premium');
 });
