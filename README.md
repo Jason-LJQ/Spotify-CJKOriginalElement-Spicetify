@@ -2,7 +2,7 @@
 
 Restore original Japanese track, album and artist names in Spotify Desktop, with previous values available in Credits.
 
-Based on [Spotify JPOriginalTitles for iOS](https://github.com/Jason-LJQ/Spotify-JPOriginalTitles). The Spicetify extension has independent builds and releases, with additional desktop matching safeguards.
+Based on [CJK Original Element for iOS](https://github.com/Jason-LJQ/Spotify-CJKOriginalElement). The Spicetify extension has independent builds and releases, with additional desktop matching safeguards.
 
 ![Illustration of original title restoration](assets/preview.png)
 
@@ -34,7 +34,7 @@ Use one installation method at a time. Remove a previous manual installation bef
 
 ## Manual installation
 
-Download `jp-original-titles.js` from the [latest release](https://github.com/Jason-LJQ/Spotify-JPOriginalTitles-Spicetify/releases/latest) and place it in your Spicetify **Extensions** directory. On macOS this is normally `~/.config/spicetify/Extensions/`.
+Download `jp-original-titles.js` from the [latest release](https://github.com/Jason-LJQ/Spotify-CJKOriginalElement-Spicetify/releases/latest) and place it in your Spicetify **Extensions** directory. On macOS this is normally `~/.config/spicetify/Extensions/`.
 
 Enable it with the standard Spicetify commands:
 
@@ -60,7 +60,7 @@ On first installation and once for each extension version, a prompt offers to cl
 
 **Show original and previous song titles** is on by default. Turn it off to show only the restored song name. Changing it refreshes metadata viewed in this session; reopen existing pages to update their displayed titles. Saved lookups and previous names are retained.
 
-**Apple Music Lookup** is on by default. When a Japanese-language release still has a Latin title after Spotify's own lookups, the extension sends that album's UPC to Apple's public iTunes Lookup service (`itunes.apple.com`, Japan storefront) without cookies or Spotify account data. Lookup failures keep Spotify's values and are retried later in the session. Turning it off stops all Apple requests; changing it preselects **Refresh Viewed Spotify Metadata**.
+**Apple Music Lookup** is on by default. When a Japanese-language release still has a Latin title after Spotify's own lookups, the extension sends that album's UPC to Apple's public iTunes Lookup service (`itunes.apple.com`, Japan storefront) without cookies or Spotify account data. Album pages can verify a song on the release without prior playback. Apple album names omit a trailing ` - Single` or ` - EP`. Lookup failures keep Spotify's values and are retried later in the session. Turning it off stops all Apple requests; changing it preselects **Refresh Viewed Spotify Metadata**.
 
 Diagnostic logging and Strict Mode are off by default. Strict Mode blocks enhanced responses when a lookup or parser fails, or when the Apple Music lookup fails or takes longer than 5 seconds, and can prevent affected pages from loading.
 

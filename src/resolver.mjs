@@ -1,8 +1,8 @@
 import { decodeMetadata } from './wire.mjs';
 import { appleEntry } from './apple.mjs';
 
-export const hasCJK = value => /[\u1100-\u11ff\u3040-\u30ff\u3130-\u318f\u31f0-\u31ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af\uf900-\ufaff\uff66-\uff9f]/.test(value ?? '');
-export const japaneseNameCandidate = value => /[\u3040-\u309f\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]/.test(value ?? '');
+import { hasCJK, japaneseNameCandidate } from './cjk.mjs';
+export { hasCJK, japaneseNameCandidate };
 const isTrack = uri => /^spotify:track:[0-9a-zA-Z]{22}$/.test(uri ?? '');
 const isAlbum = uri => /^spotify:album:[0-9a-zA-Z]{22}$/.test(uri ?? '');
 const isArtist = uri => /^spotify:artist:[0-9a-zA-Z]{22}$/.test(uri ?? '');
@@ -394,6 +394,22 @@ export class Resolver {
     for (const uri of latin) {
       const track = own(uri), album = this.cache.get(track?.albumURI);
       if (appleEntry(track, album)) wanted.set(uri, { own: track, album });
+    }
+    // An album-only response must verify a song on the requested release, even before playback.
+    const standalone = [];
+    for (const [uri, preferred] of albums) {
+      const album = this.cache.get(uri);
+      if (!album?.upc || !preferred.name || hasCJK(preferred.name) || this.apple.albumNames.has(uri)) continue;
+      standalone.push(album);
+    }
+    await this.query(standalone.flatMap(album => album.tracks), context);
+    for (const album of standalone) {
+      for (const uri of album.tracks) {
+        const track = own(uri);
+        if (track?.albumURI === album.uri && !wanted.has(uri) && !hasCJK(tracks.get(uri)?.name) && appleEntry(track, album)) {
+          wanted.set(uri, { own: track, album });
+        }
+      }
     }
     const outcome = await this.apple.step(wanted);
     if (outcome?.failed && this.isStrict()) {

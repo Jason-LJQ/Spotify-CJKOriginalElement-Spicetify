@@ -90,7 +90,7 @@ export function installManagement({ Spicetify: S, store, resolver, hooks, settin
       // Names Spotify already cached change only after a metadata refresh.
       if (metadata) metadata.checked = true;
     });
-    element('p', 'When Spotify has no Japanese name for a song, look it up on Apple Music by the album UPC (sent to itunes.apple.com). Changing this preselects Refresh Viewed Spotify Metadata below.', body);
+    element('p', 'When Spotify has no Japanese name for a song or album, look it up on Apple Music by the album UPC (sent to itunes.apple.com). Changing this preselects Refresh Viewed Spotify Metadata below.', body);
     checkbox(body, 'Strict Mode', settings.strict, value => settings.update({ strict: value }));
     element('p', 'Strict Mode blocks enhanced responses when a lookup or parsing fails. It can prevent pages from loading.', body);
     checkbox(body, 'Diagnostic logging', settings.logging, value => settings.update({ logging: value }));

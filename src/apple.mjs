@@ -1,12 +1,11 @@
+import { hasCJK, kanaOrKanji, japaneseNameCandidate } from './cjk.mjs';
+
 // Apple Music lookup (plan step 5, Mac): iTunes Lookup by the Spotify album UPC, after the Spotify lookups of
 // one response. Results stay in process memory. A failure passes through, except in strict mode, where a step that
 // did not finish in time or had a failed request blocks the response (the resolver decides).
 
 export const APPLE_LOOKUP = 'https://itunes.apple.com/lookup';
 const STEP_LIMIT_MS = 5000, REQUEST_TIMEOUT_MS = 3000, CONCURRENCY = 10;
-const kanjiOrHiragana = value => /[\u3040-\u309f\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]/.test(value ?? '');
-const kanaOrKanji = value => /[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uff66-\uff9f]/.test(value ?? '');
-const hasCJK = value => /[\u1100-\u11ff\u3040-\u30ff\u3130-\u318f\u31f0-\u31ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af\uf900-\ufaff\uff66-\uff9f]/.test(value ?? '');
 const prefixed = (name, base) => !!base?.trim() && name.toLowerCase().startsWith(base.trim().toLowerCase());
 
 // Field 22 is ja, und or missing; Spotify disc, number and duration are zigzag-encoded (raw / 2).
@@ -25,11 +24,11 @@ export function appleChoice(track, album, results) {
   const matches = results.filter(x => x?.wrapperType === 'track' && collections.has(x.collectionId) && x.discNumber === disc
     && x.trackNumber === number && Number.isFinite(x.trackTimeMillis) && Math.abs(x.trackTimeMillis - duration) <= 2000);
   const ja = (track.performanceLanguages ?? []).includes('ja');
-  const song = matches.find(x => typeof x.trackName === 'string' && (ja ? kanaOrKanji(x.trackName) : kanjiOrHiragana(x.trackName))
+  const song = matches.find(x => typeof x.trackName === 'string' && (ja ? kanaOrKanji(x.trackName) : japaneseNameCandidate(x.trackName))
     && !prefixed(x.trackName, track.originalTitle || track.name));
   if (!song) return undefined;
   const albumName = typeof song.collectionName === 'string' && kanaOrKanji(song.collectionName)
-    && !prefixed(song.collectionName, album.originalTitle || album.name) ? song.collectionName : undefined;
+    && !prefixed(song.collectionName, album.originalTitle || album.name) ? song.collectionName.replace(/ - (?:Single|EP)$/, '') : undefined;
   return { name: song.trackName, albumName };
 }
 

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { AppleLookup, appleEntry, appleChoice, APPLE_LOOKUP } from '../src/apple.mjs';
-import { Resolver } from '../src/resolver.mjs';
+import { Resolver, hasCJK, japaneseNameCandidate } from '../src/resolver.mjs';
 import { parseAlbum, ld, vi, concat, uriToGID } from '../src/wire.mjs';
 import { createSettings } from '../src/management.mjs';
 import { createTransformer } from '../src/transform.mjs';
@@ -29,7 +29,7 @@ test('entry needs a Latin name, ja/und/missing field 22, UPC, track list and rec
   assert.equal(appleEntry(track({ duration: 0 }), album()), false);
 });
 test('choice keeps products with the same track count and decodes disc, number and duration', () => {
-  assert.deepEqual(appleChoice(track(), album(), [collection(1, 3), song(1)]), { name: '質問、恋って何でしょうか?', albumName: '質問、恋って何でしょうか? - EP' });
+  assert.deepEqual(appleChoice(track(), album(), [collection(1, 3), song(1)]), { name: '質問、恋って何でしょうか?', albumName: '質問、恋って何でしょうか?' });
   assert.equal(appleChoice(track(), album(), [collection(1, 4), song(1)]), undefined, 'track count differs');
   assert.equal(appleChoice(track({ number: 2 }), album(), [collection(1, 3), song(1)]), undefined, 'raw number compared undecoded');
   assert.equal(appleChoice(track({ disc: 4 }), album(), [collection(1, 3), song(1)]), undefined, 'disc');
@@ -60,7 +60,7 @@ test('names that start with the Spotify base title are rejected', () => {
 test('album name needs CJK and must not start with the Spotify album base title', () => {
   assert.equal(appleChoice(track(), album(), [collection(1, 3), song(1, { collectionName: 'Shitsumon - EP' })]).albumName, undefined);
   assert.equal(appleChoice(track(), album({ originalTitle: 'Shitsumon EP' }), [collection(1, 3), song(1, { collectionName: 'shitsumon ep 質問' })]).albumName, undefined);
-  assert.equal(appleChoice(track(), album({ name: 'Romanized' }), [collection(1, 3), song(1)]).albumName, '質問、恋って何でしょうか? - EP');
+  assert.equal(appleChoice(track(), album({ name: 'Romanized' }), [collection(1, 3), song(1)]).albumName, '質問、恋って何でしょうか?');
 });
 
 function fakeFetch(handler) {
@@ -83,7 +83,7 @@ test('one request per UPC to the jp store, no credentials, results cached in mem
   assert.equal(net.calls[0].init.credentials, 'omit');
   assert.equal(apple.titles.get(uri('track', 1)).name, '質問、恋って何でしょうか?');
   assert.equal(apple.titles.has(uri('track', 2)), false, 'track 3 has no Apple song');
-  assert.equal(apple.albumNames.get(uri('album', 1)), '質問、恋って何でしょうか? - EP');
+  assert.equal(apple.albumNames.get(uri('album', 1)), '質問、恋って何でしょうか?');
   await apple.step(new Map([[uri('track', 1), { own: track(), album: album() }]]));
   assert.equal(net.calls.length, 1, 'no repeat request for a cached UPC, also when nothing was adopted');
 });
@@ -157,11 +157,11 @@ test('resolver adopts the Apple title and album name for Latin tracks only, keep
   const { resolver, net } = resolverFixture();
   const result = await resolver.resolve([uri('track', 1), uri('track', 2), uri('track', 3), uri('album', 1)]);
   const t1 = result.tracks.get(uri('track', 1));
-  assert.equal(t1.name, '質問、恋って何でしょうか?'); assert.equal(t1.albumName, '質問、恋って何でしょうか? - EP');
+  assert.equal(t1.name, '質問、恋って何でしょうか?'); assert.equal(t1.albumName, '質問、恋って何でしょうか?');
   assert.equal(t1.albumURI, uri('album', 1)); assert.equal(t1.originalTitle, 'Shitsumon');
   assert.equal(result.tracks.get(uri('track', 2)).name, '原曲', 'Spotify CJK name untouched');
   assert.equal(result.tracks.get(uri('track', 3)).name, 'Third', 'no Apple song at that position');
-  assert.equal(result.albums.get(uri('album', 1)).name, '質問、恋って何でしょうか? - EP', 'same-URI album rename');
+  assert.equal(result.albums.get(uri('album', 1)).name, '質問、恋って何でしょうか?', 'same-URI album rename');
   assert.equal(result.complete, true); assert.equal(net.calls.length, 1);
 });
 test('resolver output with the switch off equals the output without Apple', async () => {
@@ -235,4 +235,57 @@ test('Apple album names rename only the matched album; URIs and field 27 stay', 
 test('the lookup cache scope is lookup-v2, so lookups stored by earlier versions are not read', () => {
   const resolver = new Resolver({ request: async () => new Uint8Array(), store: { getArtistNames: () => new Map() }, scope: 'US:premium' });
   assert.equal(resolver.scope, 'lookup-v2:zh-Hans,ja:US:premium');
+});
+
+test('kana punctuation and length or voice marks are not language evidence', () => {
+  for (const value of ['・', 'ー', 'ｰ', 'ﾞ', 'ﾟ', '\u3099', 'A・B', '＄・￥・€ - Death Hardcore Remix']) {
+    assert.equal(hasCJK(value), false, value);
+    assert.equal(japaneseNameCandidate(value), false, value);
+    assert.equal(appleEntry(track({ name: value }), album()), true);
+    assert.equal(appleChoice(track({ performanceLanguages: ['ja'] }), album(), [collection(1, 3), song(1, { trackName: value })]), undefined);
+    assert.equal(appleChoice(track(), album(), [collection(1, 3), song(1, { collectionName: value })]).albumName, undefined);
+  }
+  for (const name of ['FX戦士くるみちゃん', 'ナナヲアカリ', 'ﾅ', 'ㇰ', '한', 'あ', 'ヿ']) assert.ok(hasCJK(name), name);
+  assert.equal(japaneseNameCandidate('カナ'), false);
+});
+
+test('strip only the exact Apple album suffix, never the song name', () => {
+  for (const suffix of [' - EP', ' - Single', ' - EP Live', ' - ep', '（EP）']) {
+    const value = '名前' + suffix;
+    const choice = appleChoice(track(), album(), [collection(1, 3), song(1, { trackName: value, collectionName: value })]);
+    assert.equal(choice.name, value);
+    assert.equal(choice.albumName, [' - EP', ' - Single'].includes(suffix) ? '名前' : value);
+  }
+});
+
+test('opening an album first verifies its own recording and reuses the UPC for later songs', async () => {
+  const { resolver, net } = resolverFixture();
+  const a = album().uri;
+  const result = await resolver.resolve([a]);
+  assert.equal(result.albums.get(a).name, '質問、恋って何でしょうか?');
+  assert.equal(result.albums.get(a).uri, a);
+  assert.equal(result.tracks.size, 0);
+  assert.equal((await resolver.resolve([track().uri])).tracks.get(track().uri).albumName, result.albums.get(a).name);
+  assert.equal(net.calls.length, 1);
+});
+
+test('album-only lookup rejects an unverified position or duration and respects strict mode', async () => {
+  for (const bad of [{ trackNumber: 9 }, { trackTimeMillis: 103000 }]) {
+    const { resolver } = resolverFixture({ appleFetch: async () => ok({ results: [collection(1, 3, '別名'), song(1, bad)] }) });
+    assert.equal((await resolver.resolve([album().uri])).albums.get(album().uri).name, album().name);
+  }
+  for (const strict of [true, false]) {
+    const { resolver } = resolverFixture({ strict, appleFetch: async () => ({ status: 403 }) });
+    assert.equal((await resolver.resolve([album().uri])).complete, !strict);
+  }
+});
+
+test('album-only lookup skips CJK, missing UPC and recordings from other releases', async () => {
+  for (const extra of [{ name: '原名' }, { upc: '' }, { uri: uri('album', 7) }]) {
+    const { resolver, net } = resolverFixture();
+    const a = album(extra);
+    resolver.cache.set(a.uri, a);
+    await resolver.resolve([a.uri]);
+    assert.equal(net.calls.length, 0);
+  }
 });
